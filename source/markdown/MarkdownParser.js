@@ -187,8 +187,19 @@ const start = function (controller, options = {}) {
                 return escapeHtml(controller.currentString.substring(currentStringStart, currentStringEnd));
             }
 
-
-            const links = scanForLinks(controller.currentString, currentStringStart, currentStringEnd, controller.linkAttributeString);
+            let scanText = controller.currentString;
+            if (controller.state === STATE.LIST_ITEM_TEXT) {
+                const item = scanText.slice(currentStringStart, currentStringEnd).trim();
+                // Leave explicit Markdown links, emphasis and code to the inline parser.
+                const bareUrl = /^https:\/\/[^\s`<>]+$/u.test(item) && !/\]\(|\]\[|\*.*\*|~~.*~~/u.test(item);
+                if (start === 0 && bareUrl) {
+                    const href = escapeHtml(controller.linkHrefHook(item));
+                    return `<a href="${href}"${controller.linkAttributeString}>${escapeHtml(item)}</a>`;
+                }
+                // Keep one character of lookahead so a partial word cannot become a link.
+                scanText = scanText.slice(0, currentStringEnd + 1);
+            }
+            const links = scanForLinks(scanText, currentStringStart, currentStringEnd, controller.linkAttributeString);
             const removed = removeIndexesInsideLinks(controller.indexes, links);
             end -= removed;
             let htmlOutput = ``;
@@ -702,15 +713,27 @@ const start = function (controller, options = {}) {
 };
 
 const transform = function (bufferAsString, controller) {
+    const bufferedLength = controller.currentString.length;
     controller._selfBuffer(bufferAsString);
     const asString = controller.currentString;
+    let chunkStart = 0;
+    const pendingMarker = controller.state === STATE.LIST_ITEM_START || controller.state === STATE.ORDERED_LIST_START;
+    // Wait for item text so a split horizontal rule is not mistaken for a list.
+    const marker = /^\s*(?:[-*]|[01]\.) +(?=[^\s-])/u.exec(asString);
+    if (bufferedLength && !controller.items.length && marker && bufferedLength <= marker[0].length) {
+        controller._refresh();
+    } else if (controller.state === STATE.LIST_ITEM_TEXT || controller.state === STATE.LIST_ITEM_END ||
+        (pendingMarker && controller.items.length)) {
+        // An open list already holds the parsed part of the current item.
+        chunkStart = bufferedLength;
+    }
     const { length } = asString;
     const toPush = []; // avoid pushing character by character
     let iAdjust = 0; // as we cut off the beginning of controller.currentString, i has to be adjusted
     let rawStartedAt = 0;
     let rawDescriptionStart = 0;
 
-    for (let i = 0; i < length; i += 1) {
+    for (let i = chunkStart; i < length; i += 1) {
         const c = asString[i];
         if (controller.state === STATE.CLOSING_RAW) {
             if (c === `\``) {
